@@ -1,0 +1,3 @@
+# fpdf2 is pure-Python (no native wheels) so it packages cleanly on any OS for the
+# Linux Lambda runtime. boto3 is already provided by the Lambda runtime.
+fpdf2>=2.7,<3

@@ -1,0 +1,16 @@
+# Copy to terraform.tfvars and adjust. terraform.tfvars is gitignored.
+# None of these are secrets (the DB password is generated and stored in Secrets Manager).
+
+region        = "us-east-1"
+name_prefix   = "erp"
+bucket_prefix = "eldanielitu-erp" # must make S3 bucket names globally unique
+
+# Container image tag you push to ECR.
+image_tag = "latest"
+
+# Custom domains (external registrar — you'll paste the CNAMEs Terraform outputs).
+purchases_domain = "erp-purchases.eldanielitu.dev"
+inventory_domain = "erp-inventory.eldanielitu.dev"
+
+# Allowed CORS origins for Purchases (empty = allow any). E.g. the frontend URL.
+cors_origins = ""

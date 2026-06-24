@@ -1,0 +1,91 @@
+#!/bin/bash
+# Bootstraps the ERP compute host: Docker + the two API containers (from ECR) +
+# Caddy as a reverse proxy with automatic HTTPS (Let's Encrypt).
+set -euxo pipefail
+
+dnf update -y
+dnf install -y docker unzip
+systemctl enable --now docker
+
+# AWS CLI v2 (install only if missing).
+if ! command -v aws >/dev/null 2>&1; then
+  curl -SL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+  unzip -q /tmp/awscliv2.zip -d /tmp
+  /tmp/aws/install
+fi
+
+# Docker Compose plugin.
+mkdir -p /usr/local/lib/docker/cli-plugins
+curl -SL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64" \
+  -o /usr/local/lib/docker/cli-plugins/docker-compose
+chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+
+mkdir -p /opt/erp
+cd /opt/erp
+
+# Authenticate to ECR and pull images.
+aws ecr get-login-password --region ${region} | docker login --username AWS --password-stdin ${registry}
+
+# DB connection string from Secrets Manager -> gitignored env file (0600).
+# Retry in case the secret value is still propagating (eventual consistency).
+CONN=""
+for i in $(seq 1 12); do
+  CONN=$(aws secretsmanager get-secret-value --secret-id ${secret_arn} --region ${region} --query SecretString --output text 2>/dev/null || true)
+  [ -n "$CONN" ] && break
+  echo "waiting for secret value... ($i)"; sleep 10
+done
+[ -n "$CONN" ] || { echo "ERROR: DB secret not available after retries"; exit 1; }
+umask 077
+cat > /opt/erp/db.env <<EOF
+ConnectionStrings__DefaultConnection=$CONN
+EOF
+umask 022
+
+cat > /opt/erp/Caddyfile <<'CADDY'
+${domain_purchases} {
+    reverse_proxy purchases:8080
+}
+${domain_inventory} {
+    reverse_proxy inventory:8080
+}
+CADDY
+
+cat > /opt/erp/docker-compose.yml <<COMPOSE
+services:
+  inventory:
+    image: ${inventory_image}
+    restart: always
+    env_file: [db.env]
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Urls: "http://0.0.0.0:8080"
+  purchases:
+    image: ${purchases_image}
+    restart: always
+    env_file: [db.env]
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Urls: "http://0.0.0.0:8080"
+      AWS_REGION: ${region}
+      INVENTORY_URL: http://inventory:8080
+      EVENT_BUS_NAME: ${event_bus}
+      CORS_ORIGINS: ""
+    depends_on: [inventory]
+  caddy:
+    image: caddy:2
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /opt/erp/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [purchases, inventory]
+volumes:
+  caddy_data:
+  caddy_config:
+COMPOSE
+
+docker compose -f /opt/erp/docker-compose.yml pull
+docker compose -f /opt/erp/docker-compose.yml up -d
